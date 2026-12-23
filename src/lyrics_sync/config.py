@@ -177,10 +177,25 @@ def resolve_device(cfg: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def model_cache_dir(cfg: Dict[str, Any]) -> Optional[str]:
-    """模型缓存目录；未配置返回 None（走 HuggingFace 默认缓存）。"""
-    raw = (cfg["asr"].get("model_cache_dir") or os.environ.get("LYRICS_SYNC_MODEL_DIR") or "").strip()
+    """模型缓存目录；未配置返回 None（走 HuggingFace 默认缓存）。
+
+    相对路径的解析基准：
+      * 配置文件里的 `asr.model_cache_dir` → 配置文件所在目录
+        （未读到配置文件时为项目根目录），不依赖当前工作目录；
+      * 环境变量 `LYRICS_SYNC_MODEL_DIR` 的相对路径 → 当前工作目录。
+    """
+    raw_cfg = str(cfg["asr"].get("model_cache_dir") or "").strip()
+    raw_env = (os.environ.get("LYRICS_SYNC_MODEL_DIR") or "").strip()
+    raw = raw_cfg or raw_env
     if not raw:
         return None
     path = Path(raw).expanduser()
+    if not path.is_absolute():
+        if raw_cfg:
+            cfg_path = cfg.get("_config_path")
+            base = Path(cfg_path).resolve().parent if cfg_path else PROJECT_ROOT
+        else:
+            base = Path.cwd()
+        path = base / path
     path.mkdir(parents=True, exist_ok=True)
     return str(path)

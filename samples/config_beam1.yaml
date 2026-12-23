@@ -7,4 +7,4 @@ asr:
   compute_type: float16
   beam_size: 1
   initial_prompt_max_chars: 400
-  model_cache_dir: "D:/lyrics-sync/.cache/models"
+  model_cache_dir: ".cache/models"   # 相对 config.yaml 所在目录

@@ -103,6 +103,73 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(got, target)
             self.assertTrue(os.path.isdir(target))
 
+    def test_model_cache_dir_relative_to_config_file(self):
+        """配置文件里的相对路径以配置文件所在目录为基准，与当前工作目录无关。"""
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td)
+            cfg_path = base / "config.yaml"
+            cfg_path.write_text("asr:\n  model_cache_dir: .cache/models\n", encoding="utf-8")
+            cfg = load_config(str(cfg_path))
+            other = base / "other"
+            other.mkdir()
+            old = os.getcwd()
+            os.chdir(str(other))
+            try:
+                with mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False):
+                    got = model_cache_dir(cfg)
+            finally:
+                os.chdir(old)
+            self.assertEqual(
+                os.path.normcase(pathlib.Path(got).resolve()),
+                os.path.normcase((base / ".cache" / "models").resolve()),
+            )
+            self.assertTrue(os.path.isdir(got))
+
+    def test_model_cache_dir_relative_without_config_file_uses_project_root(self):
+        """没有配置文件时，相对路径落在项目根目录下，而不是随 cwd 漂移。"""
+        with tempfile.TemporaryDirectory() as td:
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["asr"]["model_cache_dir"] = ".cache/models"
+            with mock.patch("lyrics_sync.config.PROJECT_ROOT", pathlib.Path(td)), \
+                 mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False):
+                got = model_cache_dir(cfg)
+            self.assertEqual(
+                os.path.normcase(pathlib.Path(got).resolve()),
+                os.path.normcase((pathlib.Path(td) / ".cache" / "models").resolve()),
+            )
+            self.assertTrue(os.path.isdir(got))
+
+    def test_model_cache_dir_config_takes_precedence_over_env(self):
+        """配置值优先于环境变量（所以只设环境变量不生效，必须改配置或留空）。"""
+        with tempfile.TemporaryDirectory() as td:
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["asr"]["model_cache_dir"] = "from_cfg"
+            with mock.patch.dict(
+                os.environ, {"LYRICS_SYNC_MODEL_DIR": str(pathlib.Path(td) / "from_env")}, clear=False
+            ), mock.patch("lyrics_sync.config.PROJECT_ROOT", pathlib.Path(td)):
+                got = model_cache_dir(cfg)
+            self.assertEqual(
+                os.path.normcase(pathlib.Path(got).resolve()),
+                os.path.normcase((pathlib.Path(td) / "from_cfg").resolve()),
+            )
+
+    def test_model_cache_dir_env_relative_to_cwd(self):
+        """环境变量给的相对路径按当前工作目录解析。"""
+        with tempfile.TemporaryDirectory() as td:
+            cfg = copy.deepcopy(DEFAULTS)
+            old = os.getcwd()
+            os.chdir(td)
+            try:
+                with mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": "models"}, clear=False):
+                    got = model_cache_dir(cfg)
+            finally:
+                os.chdir(old)
+            self.assertEqual(
+                os.path.normcase(pathlib.Path(got).resolve()),
+                os.path.normcase((pathlib.Path(td) / "models").resolve()),
+            )
+            self.assertTrue(os.path.isdir(got))
+
     def test_resolve_device_auto(self):
         cfg = copy.deepcopy(DEFAULTS)
         with mock.patch("lyrics_sync.config.cuda_available", return_value=True):

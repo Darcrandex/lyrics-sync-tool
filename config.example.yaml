@@ -14,7 +14,7 @@ asr:
   vad_filter: false             # 歌唱气声/拖音易被 VAD 切掉，默认关
   initial_prompt_max_chars: 200 # 取歌词开头多少字作为 initial_prompt
   min_word_duration: 0.02      # 词时长低于此值视为时间戳塌缩（degenerate），对齐时降权
-  model_cache_dir: ""           # 空 = 用 HF 默认缓存；也可设环境变量 LYRICS_SYNC_MODEL_DIR
+  model_cache_dir: ""           # 空 = 用 HF 默认缓存；也可设环境变量 LYRICS_SYNC_MODEL_DIR；相对路径以 config.yaml 所在目录为基准
 
 align:
   min_sim: 0.6                  # 匹配允许的最低相似度（中文拼音/日语读音模糊匹配阈值）
