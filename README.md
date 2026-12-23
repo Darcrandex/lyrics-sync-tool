@@ -29,6 +29,7 @@ python scripts/setup.py            # 建 venv、装依赖、检测 GPU/ffmpeg、
 | 只体检、不安装 | `python scripts/setup.py --check` |
 | 虚拟环境放在别处 | `python scripts/setup.py --venv D:\envs\lyrics-sync` |
 | 环境坏了重建 | `python scripts/setup.py --force` |
+| 整个目录搬到别处（换盘 / 换机器） | 直接搬目录后跑 `python scripts/setup.py`（检测到 `.venv` 来自旧路径会自动重建；缓存路径是相对路径，不用改配置） |
 
 脚本是**幂等**的：已有的 `.venv` / `config.yaml` 不会被覆盖，依赖已满足时 pip 直接跳过，可以反复运行。
 它做的事（等价于下面「环境安装」各节，想手动做也可以）：
@@ -42,6 +43,9 @@ pip 缓存与临时文件都放在项目 `.cache/` 下，不会撑爆系统盘�
 
 > 本机相关的东西都不进仓库：`.venv/`、`.cache/`、`config.yaml`、`input/*`（音频与歌词）都已在 `.gitignore` 中，
 > 新成员克隆后由 `setup.py` 各自生成。
+>
+> **整目录搬移**（换盘 / 换机器）：连同 `.cache/models` 一起拷走即可，缓存路径是相对路径（以配置文件所在目录为基准）不用改；
+> `.venv` 里的路径是机器绑定的，`setup.py` 会检测到它来自旧位置并自动重建。`ffmpeg` 走 `PATH` / `LYRICS_SYNC_FFMPEG_DIR`，不随目录走。
 
 ---
 
@@ -73,7 +77,7 @@ lyrics-sync/
 │   ├── render.py               # ④ LRC / 增强 LRC / SRT / WebVTT（含空行时间戳）
 │   ├── report.py               # 置信度评分与质检报告
 │   └── __main__.py             # python -m lyrics_sync
-└── tests/                      # 单元测试（125 项）
+└── tests/                      # 单元测试（132 项）
 ```
 
 ---
@@ -334,7 +338,7 @@ lyrics-sync realign --asr output/yukidaruma/debug/asr_words.json --lyrics "input
 ## 开发与测试
 
 ```bash
-python -m unittest discover -s tests -v     # 125 项单测（只用标准库 unittest，无需 pytest）
+python -m unittest discover -s tests -v     # 132 项单测（只用标准库 unittest，无需 pytest）
 python samples/make_fake_asr.py             # 重新生成带噪声的假识别结果
 ```
 
@@ -388,7 +392,7 @@ lyrics-sync run --audio samples/en_speech2.mp3 --lyrics samples/en_lyrics2.txt \
 
 验证结果：
 
-- 单元测试 **125 项**全部通过（DP 对齐、相似度矩阵与逐对计算一致、单行/单列与首尾缺口边界、幻听丢弃、重复副歌、插值、单调性、尾音、时间格式、渲染与表头转义、多语种、歌词清洗与空行、CLI 参数覆盖与 `--vad/--no-vad`、错误处理无 traceback、质检置信度判级、MLX 数组解码路径、音频读取无临时文件残留、配置样例与默认值一致性、配置合并/规整、`load_asr` 版本重建、ffmpeg 工具发现与哈希）；
+- 单元测试 **132 项**全部通过（DP 对齐、相似度矩阵与逐对计算一致、单行/单列与首尾缺口边界、幻听丢弃、重复副歌、插值、单调性、尾音、时间格式、渲染与表头转义、多语种、歌词清洗与空行、CLI 参数覆盖与 `--vad/--no-vad`、错误处理无 traceback、质检置信度判级、MLX 数组解码路径、音频读取无临时文件残留、配置样例与默认值一致性、配置合并/规整、`load_asr` 版本重建、ffmpeg 工具发现与哈希）；
 - `realign` 冒烟（人工构造的带噪声识别结果）：6 行 → OK 5 / CHECK 1；间奏幻听被 DP 丢弃、近音错字（星/心）仍成功锚定、漏识别整行正确标 `CHECK`；
 - `run` 端到端（ffmpeg flite 合成的 7.05s 英文语音）：CUDA float16 识别 21 词，**21/21 全部锚定**，3 行全 `OK`；首次运行含模型加载约 92s；
 - **英语端到端**（edge-tts 合成，歌词故意写成 `7 years ago I was walk down…` 而音频读 `Seven years ago I was walking down…`）：**19/19 全部锚定**；
@@ -438,4 +442,4 @@ lyrics-sync run --audio "input/雪だるまの一夜.mp3" \
 10. **DP 对角线向量化**：`align.py` 的 Gotoh DP 改为按反对角线（`i+j=d`）推进的 NumPy 实现——同一对角线上的单元互不依赖，整条一次算完，逐元素运算顺序与逐格顺序 DP 相同，结果（`pairs` 与 `score`）逐位一致；状态表只保留相邻三条对角线（`O(min(m,n))` 内存），回溯表按对角线存 `uint8`。实测（《雪だるまの一夜》2848×2732 规模）：4.5s→1.0s，进程峰值内存增量约 1.0GB→0.12GB。
 11. **相似度矩阵批量化**：`build_sim_matrix` 不再对唯一文本对逐个调用 `_sim_keys`——`fuzz.ratio` 走 `rapidfuzz.process.cdist`（float64，与标量逐位一致），中文按拼音词表、日语按候选读音稀疏索引 + 前缀枚举、英文按词干/前缀索引批量标记，展开阶段按连续段切片写回。结果矩阵与逐对计算**逐位一致**。实测《雪だるまの一夜》712×683：37ms→5.7ms；400 唯一字/800 单元合成规模：中文 65→8ms、日语 166→12ms、英文 133→5ms。
 12. **质检纳入锚点质量分布**：除锚定率/平均相似度外，新增弱锚点占比（`sim < weak_sim`）与低置信锚点占比（`prob < low_prob`），按 `report.*` 阈值参与 `WARN/CHECK` 判定并在 `report.md` 增列；默认阈值下真实歌曲判定仍为 OK 55 / WARN 2 / CHECK 0（不打破既有产物）。同时 `--vad` / `--no-vad` 改为三态可关闭配置里的 VAD；CLI 对外部命令失败与 YAML 错误统一输出 `[error]`（含 ffmpeg stderr 摘要、返回码 2）；MLX 后端与 faster-whisper 共用 `load_audio_16k` 数组解码；LRC 头部标签值与 Markdown 表格单元做转义；时间轴最小行距推移与行尾余量在音频末尾处截断，保证不越界、单调。
-13. **配置可迁移**：`asr.model_cache_dir` 支持相对路径，以 `config.yaml` 所在目录为基准解析（无配置文件时为项目根目录），不依赖当前工作目录；示例配置与仓库内样例配置不再写死 `D:/...` 绝对路径。`config.yaml` 本身在 `.gitignore` 里，属各人本机文件，不会影响其他开发者。
+13. **配置可迁移**：`asr.model_cache_dir` 支持相对路径，以 `config.yaml` 所在目录为基准解析（无配置文件时为项目根目录），不依赖当前工作目录；`samples/config_beam1.yaml` 用 `../.cache/models`（相对 `samples/`，仍指向项目根 `.cache/models`），仓库内配置不再写死 `D:/...` 绝对路径（有单测防回归）。`samples/config_beam1.yaml` 与 `config.yaml` 的 `device` / `compute_type` 用 `auto`（有 CUDA 用 cuda/float16，无 GPU 退化 cpu/int8），换无卡机器不用改。`scripts/setup.py` 会检测 `.venv` 的 activate 是否指向旧路径，目录搬移后自动重建而不是复用带旧入口的环境。

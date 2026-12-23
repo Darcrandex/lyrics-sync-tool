@@ -1,6 +1,7 @@
 import copy
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import unittest
@@ -169,6 +170,30 @@ class TestConfig(unittest.TestCase):
                 os.path.normcase((pathlib.Path(td) / "models").resolve()),
             )
             self.assertTrue(os.path.isdir(got))
+
+    def test_repo_yaml_configs_have_no_absolute_paths(self):
+        """随仓库分发的 yaml 不得写死盘符绝对路径（其他开发者/换机器会失效）。"""
+        pattern = re.compile(r"(^|[\s\"'])[A-Za-z]:[\\/]")
+        paths = [ROOT / "config.example.yaml", *sorted((ROOT / "samples").glob("*.yaml"))]
+        self.assertGreaterEqual(len(paths), 2)
+        for path in paths:
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("#", 1)[0]
+                self.assertIsNone(
+                    pattern.search(code), f"{path.name}:{lineno} 含绝对路径：{line.strip()}"
+                )
+
+    def test_sample_beam1_cache_stays_inside_project(self):
+        """样例配置的相对缓存路径解析到项目根 .cache/models（不是 samples/.cache）。"""
+        cfg = load_config(str(ROOT / "samples" / "config_beam1.yaml"))
+        with mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False):
+            got = pathlib.Path(model_cache_dir(cfg)).resolve()
+        self.assertEqual(
+            os.path.normcase(str(got)),
+            os.path.normcase(str((ROOT / ".cache" / "models").resolve())),
+        )
+        self.assertEqual(cfg["asr"]["device"], "auto")
+        self.assertEqual(cfg["asr"]["compute_type"], "auto")
 
     def test_resolve_device_auto(self):
         cfg = copy.deepcopy(DEFAULTS)

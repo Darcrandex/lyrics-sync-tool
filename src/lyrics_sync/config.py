@@ -196,6 +196,6 @@ def model_cache_dir(cfg: Dict[str, Any]) -> Optional[str]:
             base = Path(cfg_path).resolve().parent if cfg_path else PROJECT_ROOT
         else:
             base = Path.cwd()
-        path = base / path
+        path = (base / path).resolve()  # 归一化，避免出现 "samples/../.cache" 这类路径
     path.mkdir(parents=True, exist_ok=True)
     return str(path)

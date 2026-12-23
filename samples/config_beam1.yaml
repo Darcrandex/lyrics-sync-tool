@@ -1,10 +1,11 @@
 # 稳定性交叉验证用：只改 beam_size 与 initial_prompt 长度，其余同 config.yaml
+# device/compute_type 用 auto：有 CUDA 的机器解析为 cuda/float16（与本机一致），无 GPU 自动退化 CPU/int8
 asr:
   engine: faster-whisper
   model: large-v3
   language: ja
-  device: cuda
-  compute_type: float16
+  device: auto
+  compute_type: auto
   beam_size: 1
   initial_prompt_max_chars: 400
-  model_cache_dir: ".cache/models"   # 相对 config.yaml 所在目录
+  model_cache_dir: "../.cache/models"   # 相对本文件所在目录（samples/）→ 项目根 .cache/models

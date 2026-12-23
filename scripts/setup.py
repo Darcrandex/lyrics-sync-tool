@@ -133,15 +133,37 @@ def check_python() -> bool:
     return True
 
 
+def venv_is_stale(venv: Path) -> bool:
+    """虚拟环境记录的路径是否已过时（整目录搬移后旧 venv 不能直接复用）。
+
+    venv 的 activate 脚本里写着创建时的绝对路径；目录被移动过后该路径不再匹配，
+    此时解释器虽还能启动，但激活脚本、控制台入口（lyrics-sync.exe）与可编辑安装
+    的 .pth 都指向旧位置，必须重建。
+    """
+    act = venv / ("Scripts/activate" if IS_WIN else "bin/activate")
+    if not act.is_file():
+        return False
+    text = act.read_text(encoding="utf-8", errors="ignore").replace("\\", "/").lower()
+    return str(venv).replace("\\", "/").lower() not in text
+
+
 def ensure_venv(venv: Path, force: bool) -> Path | None:
     step("2/8 虚拟环境")
     py = venv_python(venv)
-    if py.exists() and not force:
+    stale = py.exists() and venv_is_stale(venv)
+    if py.exists() and not force and not stale:
         ok(f"复用已有虚拟环境：{venv}")
         return py
-    if force and venv.exists():
-        info(f"--force：删除旧虚拟环境 {venv}")
-        shutil.rmtree(venv)
+    if (force or stale) and venv.exists():
+        if stale:
+            info(f"检测到虚拟环境来自其他路径（项目目录被移动过），自动重建：{venv}")
+        else:
+            info(f"--force：删除旧虚拟环境 {venv}")
+        try:
+            shutil.rmtree(venv)
+        except OSError as exc:
+            fail(f"删除旧虚拟环境失败：{exc}（是否仍有进程占用？关闭后重试或手动删除 {venv}）")
+            return None
     info(f"创建虚拟环境：{venv}")
     try:
         run([sys.executable, "-m", "venv", str(venv)])
