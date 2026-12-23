@@ -1,0 +1,119 @@
+import copy
+import os
+import pathlib
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from lyrics_sync.config import (  # noqa: E402
+    DEFAULTS,
+    deep_merge,
+    load_config,
+    model_cache_dir,
+    resolve_device,
+)
+
+
+def flatten(data, prefix=""):
+    out = {}
+    for key, value in data.items():
+        name = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            out.update(flatten(value, name))
+        else:
+            out[name] = value
+    return out
+
+
+class TestConfig(unittest.TestCase):
+    def test_example_config_matches_defaults(self):
+        """config.example.yaml 与内置 DEFAULTS 的键和默认值必须完全一致。"""
+        example = yaml.safe_load((ROOT / "config.example.yaml").read_text(encoding="utf-8"))
+        a, b = flatten(DEFAULTS), flatten(example)
+        self.assertEqual(sorted(set(b) - set(a)), [], "样例多出未在 DEFAULTS 定义的键")
+        self.assertEqual(sorted(set(a) - set(b)), [], "样例缺少 DEFAULTS 中的键")
+        diffs = {k: (a[k], b[k]) for k in set(a) & set(b) if a[k] != b[k]}
+        self.assertEqual(diffs, {})
+
+    def test_deep_merge_keeps_untouched_nested_defaults(self):
+        merged = deep_merge(DEFAULTS, {"align": {"min_sim": 0.8}, "lyrics": {"language": "ja"}})
+        self.assertEqual(merged["align"]["min_sim"], 0.8)
+        self.assertEqual(merged["align"]["gap_open"], DEFAULTS["align"]["gap_open"])
+        self.assertEqual(merged["asr"]["model"], DEFAULTS["asr"]["model"])
+        self.assertEqual(merged["lyrics"]["language"], "ja")
+        self.assertNotEqual(merged["align"]["min_sim"], DEFAULTS["align"]["min_sim"])
+        self.assertEqual(DEFAULTS["align"]["min_sim"], 0.6, "不得修改原 DEFAULTS")
+
+    def test_deep_merge_replaces_lists_and_scalars(self):
+        merged = deep_merge(
+            {"lyrics": {"extra_marker_keywords": ["a", "b"]}, "asr": {"beam_size": 5}},
+            {"lyrics": {"extra_marker_keywords": ["x"]}, "asr": {"beam_size": 2}},
+        )
+        self.assertEqual(merged["lyrics"]["extra_marker_keywords"], ["x"])
+        self.assertEqual(merged["asr"]["beam_size"], 2)
+
+    def test_load_config_normalizes_types_and_signs(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "config.yaml"
+            path.write_text(
+                "align:\n  gap_open: 1.5\n  gap_extend: 0.2\n  min_sim: 0.7\n"
+                "report:\n  weak_sim: 0.8\n  warn_weak_ratio: 0.5\n"
+                "lyrics:\n  language: ja\n  drop_square_brackets: false\n"
+                "custom_section:\n  keep: 1\n",
+                encoding="utf-8",
+            )
+            cfg = load_config(str(path))
+        self.assertEqual(cfg["align"]["gap_open"], -1.5)
+        self.assertEqual(cfg["align"]["gap_extend"], -0.2)
+        self.assertEqual(cfg["align"]["min_sim"], 0.7)
+        self.assertEqual(cfg["report"]["weak_sim"], 0.8)
+        self.assertEqual(cfg["report"]["warn_weak_ratio"], 0.5)
+        self.assertEqual(cfg["lyrics"]["language"], "ja")
+        self.assertFalse(cfg["lyrics"]["drop_square_brackets"])
+        self.assertEqual(cfg["custom_section"]["keep"], 1)
+        self.assertEqual(cfg["_config_path"], str(path))
+        self.assertEqual(cfg["_shift"], 0.0)
+
+    def test_load_config_missing_file_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(FileNotFoundError):
+                load_config(str(pathlib.Path(td) / "nope.yaml"))
+
+    def test_load_config_non_mapping_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = pathlib.Path(td) / "bad.yaml"
+            path.write_text("- 1\n- 2\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(str(path))
+
+    def test_model_cache_dir_env_and_empty(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        with mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False):
+            self.assertIsNone(model_cache_dir(cfg))
+        with tempfile.TemporaryDirectory() as td:
+            target = os.path.join(td, "models")
+            with mock.patch.dict(os.environ, {"LYRICS_SYNC_MODEL_DIR": target}, clear=False):
+                got = model_cache_dir(cfg)
+            self.assertEqual(got, target)
+            self.assertTrue(os.path.isdir(target))
+
+    def test_resolve_device_auto(self):
+        cfg = copy.deepcopy(DEFAULTS)
+        with mock.patch("lyrics_sync.config.cuda_available", return_value=True):
+            self.assertEqual(resolve_device(cfg), ("cuda", "float16"))
+        with mock.patch("lyrics_sync.config.cuda_available", return_value=False):
+            self.assertEqual(resolve_device(cfg), ("cpu", "int8"))
+        cfg["asr"]["device"] = "cpu"
+        cfg["asr"]["compute_type"] = "float16"
+        with mock.patch("lyrics_sync.config.cuda_available", return_value=True):
+            self.assertEqual(resolve_device(cfg), ("cpu", "float16"))
+
+
+if __name__ == "__main__":
+    unittest.main()

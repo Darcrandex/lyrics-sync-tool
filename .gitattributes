@@ -1,0 +1,19 @@
+# 统一换行，避免 Windows/macOS/Linux 协作时出现整文件 diff
+* text=auto eol=lf
+
+# 源码与配置
+*.py    text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+
+# 二进制素材不要做换行转换
+*.mp3   binary
+*.wav   binary
+*.flac  binary
+*.m4a   binary
+*.bin   binary
+*.png   binary
+*.jpg   binary

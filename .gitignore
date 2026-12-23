@@ -1,0 +1,25 @@
+# ---- 本机环境（每人各自生成，不提交）----
+.venv/
+.venv_*/
+.cache/
+config.yaml
+.env
+
+# ---- 运行产物 ----
+output/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# ---- 素材：音频与歌词不进仓库（保留目录骨架）----
+input/*
+!input/.gitkeep
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,10 @@
+# 稳定性交叉验证用：只改 beam_size 与 initial_prompt 长度，其余同 config.yaml
+asr:
+  engine: faster-whisper
+  model: large-v3
+  language: ja
+  device: cuda
+  compute_type: float16
+  beam_size: 1
+  initial_prompt_max_chars: 400
+  model_cache_dir: "D:/lyrics-sync/.cache/models"

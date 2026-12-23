@@ -1,0 +1,65 @@
+# lyrics-sync 配置样例
+# 复制为 config.yaml 后按需修改；命令行参数会再覆盖这里的值。
+# 调参速查见技术方案附录 C。
+
+asr:
+  engine: faster-whisper        # faster-whisper | mlx-whisper
+  model: large-v3               # large-v3 | large-v3-turbo | medium
+  language: zh                  # zh / en / ja / ko …；auto = 交给 Whisper 自动检测
+  device: auto                  # auto | cuda | cpu
+  compute_type: auto            # auto | float16 | int8_float16 | int8
+  beam_size: 5
+  temperature: 0.0              # 0 = 贪心确定性输出
+  condition_on_previous_text: false   # 关掉可大幅减少间奏幻听复读
+  vad_filter: false             # 歌唱气声/拖音易被 VAD 切掉，默认关
+  initial_prompt_max_chars: 200 # 取歌词开头多少字作为 initial_prompt
+  min_word_duration: 0.02      # 词时长低于此值视为时间戳塌缩（degenerate），对齐时降权
+  model_cache_dir: ""           # 空 = 用 HF 默认缓存；也可设环境变量 LYRICS_SYNC_MODEL_DIR
+
+align:
+  min_sim: 0.6                  # 匹配允许的最低相似度（中文拼音/日语读音模糊匹配阈值）
+  match_gain: 2.0               # 匹配正分上限
+  gap_open: -1.0                # 空位开启罚分（写正数也会被取绝对值转负）
+  gap_extend: -0.3              # 空位延续罚分
+  prob_weight_floor: 0.5        # prob_weight = floor + (1-floor) * prob
+  degenerate_weight: 0.25       # 时间戳塌缩的识别词权重折减（避免抢走正常副本的锚点）
+  han_exact_sim: 1.0            # 汉字完全相同
+  han_pinyin_sim: 0.9           # 拼音（无声调）相同：解决 星/心、在/再
+  pinyin_fuzzy_scale: 0.8       # 拼音模糊相似度的折算系数
+  reading_exact_sim: 0.9        # 日语读音相同：恋/こい、ラーメン/らーめん
+  reading_candidate_sim: 0.85   # 日语多读音候选命中：歌词 きみ ↔ 识别 君
+  reading_prefix_sim: 0.7       # 日语读音前缀包含：心(こころ) ↔ 识别出的单假名 こ
+  word_stem_sim: 0.9            # 英文词形等价：walk/walking、love/loved、seven/7
+  word_sim_threshold: 0.75      # 英文/拉丁词 fuzzy 匹配阈值
+
+timeline:
+  line_min_gap: 0.25            # 相邻两行开始时间最小间隔（秒）
+  tail_max: 0.35                # 行尾拖音余量上限（秒）
+  tail_ratio: 0.4               # 行尾余量 = min(tail_max, tail_ratio * (下一行起 - 本行止))
+  last_tail_max: 1.0            # 最后一行余量上限
+  min_char_gap: 0.06            # 相邻字间隔小于此值时均摊
+
+report:
+  warn_ratio: 0.6               # 锚定率低于此值 → WARN
+  check_ratio: 0.3              # 锚定率低于此值 → CHECK
+  warn_sim: 0.7                 # 平均相似度低于此值 → WARN
+  check_sim: 0.5                # 平均相似度低于此值 → CHECK
+  weak_sim: 0.75                # 单锚点 sim 低于此值算“弱锚点”
+  low_prob: 0.5                 # 单锚点 ASR 概率低于此值算“低置信锚点”
+  warn_weak_ratio: 0.4          # 弱锚点占比 ≥ 此值 → WARN
+  check_weak_ratio: 0.6         # 弱锚点占比 ≥ 此值 → CHECK
+  warn_low_prob_ratio: 0.3      # 低置信锚点占比 ≥ 此值 → WARN
+  check_low_prob_ratio: 0.5     # 低置信锚点占比 ≥ 此值 → CHECK
+
+output:
+  enhanced: true                # 产出增强 LRC（逐字）
+  srt: true                     # 产出 SRT 字幕
+  vtt: false                    # 产出 WebVTT
+  by: lyrics-sync
+
+lyrics:
+  extra_marker_keywords: []     # 额外的段落标记关键词，如 ["verse2", "合声"]
+  drop_square_brackets: true    # 中括号 [] / ［］ 内容一律删除（它们是给 AI 的制作说明，不是歌词）
+  keep_blank_lines: true        # 保留歌词原文的空行作为分段标记（写入 LRC / 增强 LRC；SRT 不写）
+  drop_unknown_markers: false   # true = 整行被圆括号/【】包住且不认识时也当作标记丢弃
+  language: ""                  # 空 = 跟随 asr.language；auto = 按歌词文本自动判断

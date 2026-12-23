@@ -1,0 +1,12 @@
+# 核心依赖（约 200 MB，不含模型）
+faster-whisper>=1.1.0        # ASR 引擎（自动带入 ctranslate2、tokenizers、onnxruntime、av 等）
+rapidfuzz>=3.9.0             # 字符串/拼音相似度，C++ 加速
+pypinyin>=0.51.0             # 汉字转拼音，用于同音近音匹配（仅中文）
+numpy>=1.26.0                # 数值处理：相似度矩阵、插值
+PyYAML>=6.0                  # 读取 config.yaml
+pykakasi>=2.2.0              # 日语汉字→假名读音，用于汉字↔假名跨表记匹配（纯 Python，很轻）
+
+# 以下为可选，按需取消注释
+# demucs>=4.1.0              # 人声分离（重，会带入 PyTorch，约 2–3 GB）
+# mlx-whisper>=0.4.0         # 仅 Apple Silicon Mac 的识别后端
+# edge-tts>=7.0.0            # 仅用于生成冒烟测试用的朗读音频
