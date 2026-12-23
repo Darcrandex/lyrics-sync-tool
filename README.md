@@ -9,14 +9,57 @@ ASR 的错字、漏字、间奏幻听只影响时间锚点，不会改变输出�
 
 ---
 
-## 克隆后快速启动（一条命令）
+## 操作手册：从克隆到第一份歌词文件
 
-```bash
-git clone <repo-url> lyrics-sync && cd lyrics-sync
-python scripts/setup.py            # 建 venv、装依赖、检测 GPU/ffmpeg、生成 config.yaml、跑单测
+本手册面向第一次接手本项目的开发者，按顺序执行即可从零得到带时间戳的 LRC / 增强 LRC 与质检报告。全流程：
+
+```text
+确认前置环境 → 克隆仓库 → 一键初始化 → 激活虚拟环境 → 放入音频与歌词 → 生成歌词 → 查看质检报告 → 按需微调
 ```
 
-要求：Python ≥ 3.10（3.13 实测可用）+ ffmpeg。脚本只依赖标准库，跨 Windows / macOS / Linux。
+### 步骤 0：确认前置条件
+
+| 依赖 | 要求 | 安装方式 |
+|---|---|---|
+| Python | ≥ 3.10（3.13 实测所有依赖都有预编译 wheel，无需源码编译） | Windows：`winget install -e --id Python.Python.3.13`；Ubuntu/Debian：`sudo apt install python3 python3-venv`；macOS：`brew install python@3.13` |
+| ffmpeg / ffprobe | 用于统一解码音频、探测时长 | Windows：`winget install -e --id Gyan.FFmpeg`；Ubuntu/Debian：`sudo apt install ffmpeg`；macOS：`brew install ffmpeg` |
+| NVIDIA GPU + CUDA | 可选，但强烈建议（有 GPU 识别快十几倍） | 装好显卡驱动即可，cuBLAS / cuDNN 9 由初始化脚本自动装入 `.venv`；无显卡可走 CPU |
+
+装完**重开终端**，逐条验证：
+
+```bash
+python --version    # Python 3.10.x 或更高
+ffmpeg -version     # 能打印版本号即可
+```
+
+> Windows 常见坑：若 `python --version` 报 `Python was not found; run without arguments to install from the Microsoft Store...`，说明命中的是系统「应用执行别名」占位符而非真解释器，按上表安装正式 Python 并重开终端即可；也可在「设置 → 应用 → 高级应用设置 → 应用执行别名」中关闭 `python.exe` / `python3.exe` 别名。
+> 若 ffmpeg 装在非标准位置，设环境变量 `LYRICS_SYNC_FFMPEG_DIR` 指向其 `bin` 目录。
+
+### 步骤 1：克隆仓库
+
+```bash
+git clone <repo-url> lyrics-sync
+cd lyrics-sync
+```
+
+把 `<repo-url>` 换成实际仓库地址。以下命令默认都在项目根目录执行。
+
+### 步骤 2：一键初始化
+
+```bash
+python scripts/setup.py
+```
+
+脚本只依赖 Python 标准库，跨 Windows / macOS / Linux，依次完成 8 件事：
+
+1. 检查 Python 版本；2. 创建/复用 `.venv`；3. `pip install -r requirements.txt` + `pip install -e .`（注册 `lyrics-sync` 命令）；
+4. 检测 NVIDIA GPU 并装 cuBLAS/cuDNN 9（`--cpu` 跳过）；5. 检查 ffmpeg/ffprobe（找不到时给出各平台安装命令）；
+6. 生成**本机专属** `config.yaml`（模型缓存指向项目内 `.cache/models`，语种默认 `auto`）；
+7. 确保 `input/`、`output/` 存在；8. 可选预下载模型；最后跑一遍 142 项单元测试并打印下一步命令。
+
+看到单测全部通过即初始化成功。脚本是**幂等**的：已有 `.venv` / `config.yaml` 不会被覆盖，依赖已满足时 pip 直接跳过，可反复运行；pip 缓存与临时文件都放在项目 `.cache/` 下，不会撑爆系统盘。
+
+按你的机器情况按需加参数：
 
 | 场景 | 命令 |
 |---|---|
@@ -25,27 +68,144 @@ python scripts/setup.py            # 建 venv、装依赖、检测 GPU/ffmpeg、
 | 国内网络下载模型 | `python scripts/setup.py --with-model --mirror` |
 | 没有 NVIDIA 显卡 / 只想用 CPU | `python scripts/setup.py --cpu` |
 | 连 ffmpeg 一起装（可能需要管理员权限） | `python scripts/setup.py --install-ffmpeg` |
-| 兼容旧参数（测试只用标准库 `unittest`，已无额外开发依赖） | `python scripts/setup.py --dev` |
 | 只体检、不安装 | `python scripts/setup.py --check` |
 | 虚拟环境放在别处 | `python scripts/setup.py --venv D:\envs\lyrics-sync` |
 | 环境坏了重建 | `python scripts/setup.py --force` |
-| 整个目录搬到别处（换盘 / 换机器） | 直接搬目录后跑 `python scripts/setup.py`（检测到 `.venv` 来自旧路径会自动重建；缓存路径是相对路径，不用改配置） |
+| 兼容旧参数（测试只用标准库 `unittest`） | `python scripts/setup.py --dev` |
 
-脚本是**幂等**的：已有的 `.venv` / `config.yaml` 不会被覆盖，依赖已满足时 pip 直接跳过，可以反复运行。
-它做的事（等价于下面「环境安装」各节，想手动做也可以）：
-
-1. 检查 Python 版本；2. 创建/复用 `.venv`；3. `pip install -r requirements.txt` + `pip install -e .`；
-4. 检测 NVIDIA GPU 并装 cuBLAS/cuDNN 9（`--cpu` 跳过）；5. 检查 ffmpeg/ffprobe（找不到时给出各平台安装命令）；
-6. 生成**本机专属** `config.yaml`（模型缓存指向项目内 `.cache/models`，语种默认 `auto`）；
-7. 确保 `input/`、`output/` 存在；8. 可选预下载模型；最后跑一遍单元测试并打印下一步命令。
-
-pip 缓存与临时文件都放在项目 `.cache/` 下，不会撑爆系统盘。
-
-> 本机相关的东西都不进仓库：`.venv/`、`.cache/`、`config.yaml`、`input/*`（音频与歌词）都已在 `.gitignore` 中，
-> 新成员克隆后由 `setup.py` 各自生成。
+> `.venv/`、`.cache/`、`config.yaml`、`input/*`（音频与歌词）、`output/` 都已在 `.gitignore` 中，本机相关文件不进仓库，由每位开发者各自生成。
 >
-> **整目录搬移**（换盘 / 换机器）：连同 `.cache/models` 一起拷走即可，缓存路径是相对路径（以配置文件所在目录为基准）不用改；
-> `.venv` 里的路径是机器绑定的，`setup.py` 会检测到它来自旧位置并自动重建。`ffmpeg` 走 `PATH` / `LYRICS_SYNC_FFMPEG_DIR`，不随目录走。
+> **整目录搬移**（换盘 / 换机器）：连同 `.cache/models` 一起拷走即可，缓存路径是相对路径（以 `config.yaml` 所在目录为基准）不用改；`.venv` 里的路径是机器绑定的，`setup.py` 会检测到旧路径并自动重建。`ffmpeg` 走 `PATH` / `LYRICS_SYNC_FFMPEG_DIR`，不随目录走。
+
+### 步骤 3：激活虚拟环境
+
+初始化已在项目根目录建好 `.venv`，激活后 `python` 与 `lyrics-sync` 才会指向这个环境：
+
+| 终端 | 激活命令 |
+|---|---|
+| Windows PowerShell | `.\.venv\Scripts\Activate.ps1` |
+| Windows CMD | `.venv\Scripts\activate.bat` |
+| Git Bash / MSYS2 | `source .venv/Scripts/activate` |
+| macOS / Linux | `source .venv/bin/activate` |
+
+激活后提示符前出现 `(.venv)`，用 `deactivate` 退出。确认解释器指向虚拟环境：
+
+```powershell
+python -c "import sys; print(sys.executable)"
+# 应输出 <项目目录>\.venv\Scripts\python.exe
+```
+
+不想激活也可以直接调用虚拟环境中的可执行文件：Windows 用 `.\.venv\Scripts\python.exe` / `.\.venv\Scripts\lyrics-sync.exe`，macOS/Linux 用 `.venv/bin/python` / `.venv/bin/lyrics-sync`。激活只在当前终端窗口生效，新开窗口需重新激活。
+
+> 若 PowerShell 提示禁止运行脚本，先执行 `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` 临时放开当前窗口。
+
+### 步骤 4：准备输入素材
+
+把**音频**与**一字不差的纯文本歌词**放进 `input/`，建议同名以便对应：
+
+```text
+input/
+├── song.mp3      # mp3 / wav / m4a / flac 等 ffmpeg 可解码的格式均可
+└── song.txt      # UTF-8 纯文本歌词，与音频逐字对应
+```
+
+歌词要求：
+
+- **文字永远以原歌词为准**：ASR 只当「时间探针」取锚点，错字不会写进输出，所以歌词本身要写对。
+- 保留分段空行（会作为分段标记写入 LRC 并补时间戳）；`[Intro]`、`[Verse 1]` 这类中括号制作说明默认删除（可用 `--keep-square-brackets` 保留），详见「歌词清洗规则」。
+- 不需要手写时间戳；若输入歌词已带 `[mm:ss.xx]` 标签，会被剥掉后重新对齐。
+
+**还没准备素材？** 可先用仓库自带的 `samples/` 跑一遍**无需模型**的冒烟流程，验证环境是否正常：
+
+```bash
+lyrics-sync realign --asr samples/fake_asr_words.json \
+                    --lyrics samples/demo_lyrics.txt \
+                    --outdir output/demo_realign --title 夜航星
+```
+
+约 0.1 秒完成，生成 `夜航星.lrc`、`夜航星.enhanced.lrc`、`夜航星.srt`、`report.md`、`report.json` 和 `debug/`（预期 OK 5 / CHECK 1）。
+
+### 步骤 5：生成歌词文件（核心命令）
+
+```bash
+lyrics-sync run --audio input/song.mp3 --lyrics input/song.txt \
+                --outdir output/song --lang en --title "Song Title"
+```
+
+其他语种同理，路径含空格时加引号：
+
+```bash
+# 日语歌（完整流水线：预处理 → 识别 → 对齐 → 渲染与质检）
+lyrics-sync run --audio "input/雪だるまの一夜.mp3" --lyrics "input/雪だるまの一夜.txt" \
+                --outdir output/yukidaruma --lang ja --title 雪だるまの一夜
+```
+
+参数要点：
+
+- `--audio` / `--lyrics`：音频与歌词路径；`run` 会先用 ffmpeg 统一解码为 16 kHz 单声道 PCM，再识别、对齐、渲染、打分。
+- `--outdir`：产物目录，不存在会自动创建；`--title` 用于输出文件名与 LRC 标题。
+- `--lang`：显式固定语种（`zh` / `en` / `ja` / `ko` / `auto` 等）。
+- `--model`：默认 `large-v3`（约 3.1 GB，首次运行自动下载到 `.cache/models`）；国内网络可设 `HF_ENDPOINT=https://hf-mirror.com`，或用 `python scripts/setup.py --with-model --mirror` 预下载；下载支持断点续传，也可复用已下载模型，见「环境安装（手动方式）」。
+- 无 NVIDIA 显卡：加 `--device cpu --compute-type int8`（慢很多，但流程与结果口径一致）。
+
+> ⚠️ **务必显式传 `--lang`**。`setup.py` 生成的 `config.yaml` 里语种默认是 `auto`，若本机手动改成了固定语种（如 `zh`），不传 `--lang` 时日语/英语歌会按中文拼音口径处理，锚定率会明显变差。语种不确定就用 `--lang auto`（按歌词文本判定）。
+
+常用参数速查：
+
+| 参数 | 说明 |
+|---|---|
+| `--lang` | 语种（`zh`/`en`/`ja`/`ko`…）；`auto` = 按歌词文本判断语种并让 Whisper 自检测。优先级最高，会同时覆盖 `asr.language` 与 `lyrics.language` |
+| `--model` | `large-v3`（默认）/ `large-v3-turbo` / `medium` |
+| `--engine` | `faster-whisper`（默认）/ `mlx-whisper`（Apple Silicon） |
+| `--device` / `--compute-type` | `cuda`+`float16` / `cpu`+`int8` / 留空自动 |
+| `--resume` | 已有识别结果且音频哈希一致时跳过识别（改歌词、调参时省掉几十秒） |
+| `--from-asr <json>` | 导入外部引擎或在线 API 的词级时间戳，走同一套对齐 |
+| `--separate-vocals` | 先用 Demucs 分离人声再识别（需 `pip install demucs`） |
+| `--vad` / `--no-vad` | 开启 / 关闭 VAD 过滤（默认跟随配置，通常关；**歌唱场景实测会严重掉锚点**，仅在幻听失控时试）。`--no-vad` 可覆盖 `config.yaml` 里的 `asr.vad_filter: true` |
+| `--shift <秒>` | 整体平移时间，正数后移 |
+| `--no-enhanced` / `--no-srt` / `--vtt` | 控制额外产物 |
+| `--keep-square-brackets` | 保留中括号 `[...]` / `［...］` 内的内容并作为歌词（**默认一律删除**；LRC 元信息标签与时间戳仍丢弃） |
+| `--no-blank-lines` | 不保留歌词原文的空行（默认保留，并补时间戳写入 LRC） |
+| `--drop-unknown-markers` | 整行被圆括号 / `【】` 包住且不是已知标记词时也丢弃 |
+| `--config <path>` | 指定配置文件（默认 `./config.yaml` 或项目根 `config.yaml`） |
+
+### 步骤 6：查看产物与质检
+
+运行结束后，全部产物写入 `output/<歌名>/`：
+
+| 文件 | 用途 |
+|---|---|
+| `<歌名>.lrc` | **主要交付物**：标准 LRC，行级时间戳 |
+| `<歌名>.enhanced.lrc` | 增强 LRC：逐字 / 逐词时间戳，适合卡拉 OK |
+| `<歌名>.srt` / `.vtt` | 字幕，便于导入剪映 / Premiere（加 `--vtt` 额外输出 WebVTT） |
+| `report.md` / `report.json` | 逐行质检报告，**先看这个** |
+| `debug/asr_words.json` | 识别原始词表，供后续秒级重对齐复用 |
+| `debug/aligned.json` 等 | 逐字时间、来源（锚定 / 插值）、歌词单元等调试数据 |
+
+打开 `output/<歌名>/report.md`：判定分 `OK` / `WARN` / `CHECK` 三档，`CHECK` 与 `WARN` 行置顶；行首是**插值**的行时间戳不可靠，`WARN`/`CHECK` 行务必人工回听。判级依据见「质检判级」，精度边界见「准确性边界（先看这段）」——**歌词文字有硬保证，时间戳精度无硬保证**。
+
+### 步骤 7：微调与复用（可选）
+
+识别是最慢的一步，结果已缓存在 `debug/asr_words.json`。整体偏早/偏晚、改歌词或调阈值时不必重新识别：
+
+```bash
+lyrics-sync realign --asr output/yukidaruma/debug/asr_words.json \
+                    --lyrics "input/雪だるまの一夜.txt" \
+                    --outdir output/yukidaruma --lang ja --title 雪だるまの一夜 --shift 0.12
+```
+
+`--shift` 单位为秒，正数后移；直接重跑 `run` 时加 `--resume`，音频哈希一致也会自动跳过识别。
+
+### 出错时先看这里
+
+| 现象 | 处理 |
+|---|---|
+| `python` 报 `Python was not found` | 安装正式 Python 并重开终端，或激活 `.venv`，见步骤 0 / 步骤 3 |
+| 找不到 ffmpeg | 装 ffmpeg 后重开终端，或设置 `LYRICS_SYNC_FFMPEG_DIR`；也可 `setup.py --install-ffmpeg` |
+| 模型下载慢 / HTTP 429 / 断网 | 用 `--mirror` 或 `HF_ENDPOINT=https://hf-mirror.com`；支持断点续传，详见「环境安装（手动方式）」 |
+| CUDA 报缺 DLL | `setup.py` 会自动装入 cuBLAS/cuDNN；仍不行就 `--device cpu --compute-type int8` |
+| 锚定率低、大量 `CHECK` | 确认 `--lang` 正确、歌词与音频逐字对应；再试 `--separate-vocals` 或提高 `beam_size`；**歌唱场景不要开 `--vad`** |
+| 更多排错项 | 见文末「常见问题」 |
 
 ---
 
@@ -84,7 +244,7 @@ lyrics-sync/
 
 ## 环境安装（手动方式）
 
-> 一般直接用上面的 `python scripts/setup.py` 即可；本节是脚本内部步骤的说明，便于排查或自定义环境。
+> 一般直接按上面的「操作手册」跑 `python scripts/setup.py` 即可；本节是脚本内部步骤的说明，便于排查或自定义环境。
 
 
 ### 1. Python 依赖
@@ -142,45 +302,6 @@ export LD_LIBRARY_PATH=.venv/lib/python3.12/site-packages/nvidia/cublas/lib:.ven
   下载中断/文件不全的缓存不会被误判为可用，仍会正常补齐下载。
 
 ---
-
-## 快速开始
-
-```bash
-# 日语歌（完整流水线：预处理 → 识别 → 对齐 → 渲染与质检）
-lyrics-sync run --audio "input/雪だるまの一夜.mp3" --lyrics "input/雪だるまの一夜.txt" \
-                --outdir output/yukidaruma --lang ja --title 雪だるまの一夜
-
-# 英语歌
-lyrics-sync run --audio input/song.mp3 --lyrics input/song.txt \
-                --outdir output/song --lang en --title "Song Title"
-
-# 只重做对齐与渲染（复用识别结果，秒级；调阈值/平移时间时用）
-lyrics-sync realign --asr output/yukidaruma/debug/asr_words.json --lyrics "input/雪だるまの一夜.txt" \
-                    --outdir output/yukidaruma --lang ja --title 雪だるまの一夜 --shift 0.12
-```
-
-> ⚠️ **务必显式传 `--lang`**。仓库里的 `config.yaml` 是本机配置，`asr.language` 写的是 `zh`；
-> 不传 `--lang` 时日语/英语歌会按中文拼音口径处理，锚定率会明显变差。
-> 语种不确定就用 `--lang auto`（按歌词文本判定）。
-
-常用参数：
-
-| 参数 | 说明 |
-|---|---|
-| `--lang` | 语种（`zh`/`en`/`ja`/`ko`…）；`auto` = 按歌词文本判断语种并让 Whisper 自检测。优先级最高，会同时覆盖 `asr.language` 与 `lyrics.language` |
-| `--model` | `large-v3`（默认）/ `large-v3-turbo` / `medium` |
-| `--engine` | `faster-whisper`（默认）/ `mlx-whisper`（Apple Silicon） |
-| `--device` / `--compute-type` | `cuda`+`float16` / `cpu`+`int8` / 留空自动 |
-| `--resume` | 已有识别结果且音频哈希一致时跳过识别（改歌词、调参时省掉几十秒） |
-| `--from-asr <json>` | 导入外部引擎或在线 API 的词级时间戳，走同一套对齐 |
-| `--separate-vocals` | 先用 Demucs 分离人声再识别（需 `pip install demucs`） |
-| `--vad` / `--no-vad` | 开启 / 关闭 VAD 过滤（默认跟随配置，通常关；**歌唱场景实测会严重掉锚点**，仅在幻听失控时试）。`--no-vad` 可覆盖 `config.yaml` 里的 `asr.vad_filter: true` |
-| `--shift <秒>` | 整体平移时间，正数后移 |
-| `--no-enhanced` / `--no-srt` / `--vtt` | 控制额外产物 |
-| `--keep-square-brackets` | 保留中括号 `[...]` / `［...］` 内的内容并作为歌词（**默认一律删除**；LRC 元信息标签与时间戳仍丢弃） |
-| `--no-blank-lines` | 不保留歌词原文的空行（默认保留，并补时间戳写入 LRC） |
-| `--drop-unknown-markers` | 整行被圆括号 / `【】` 包住且不是已知标记词时也丢弃 |
-| `--config <path>` | 指定配置文件（默认 `./config.yaml` 或项目根 `config.yaml`） |
 
 ---
 
