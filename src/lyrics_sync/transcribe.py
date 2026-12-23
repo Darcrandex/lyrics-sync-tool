@@ -19,7 +19,12 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from .config import model_cache_dir, resolve_device
+from .config import (  # noqa: F401
+    hf_snapshot_dir,
+    model_cache_dir,
+    resolve_device,
+    resolve_local_model,
+)
 from .lang import normalize_lang
 from .lyrics import tokenize
 
@@ -237,8 +242,17 @@ def _run_faster_whisper(
     if cache:
         kwargs["download_root"] = cache
 
-    print(f"[asr] 加载模型 {asr['model']} (device={device}, compute_type={compute})", file=sys.stderr, flush=True)
-    model = WhisperModel(asr["model"], **kwargs)
+    # 本地已有模型时走离线加载：不再访问 HuggingFace，避免重复下载校验或断网失败
+    model_arg = str(asr["model"])
+    local_dir = resolve_local_model(model_arg, cfg)  # asr.model 直接指向平铺模型目录
+    if local_dir:
+        model_arg = local_dir
+        kwargs["local_files_only"] = True
+    elif cache and hf_snapshot_dir(cache, model_arg):
+        kwargs["local_files_only"] = True
+
+    print(f"[asr] 加载模型 {model_arg} (device={device}, compute_type={compute})", file=sys.stderr, flush=True)
+    model = WhisperModel(model_arg, **kwargs)
 
     audio = load_audio_16k(audio_path)  # 自行解码，喂数组而非路径
     asr_lang = normalize_lang(asr["language"])

@@ -199,3 +199,76 @@ def model_cache_dir(cfg: Dict[str, Any]) -> Optional[str]:
         path = (base / path).resolve()  # 归一化，避免出现 "samples/../.cache" 这类路径
     path.mkdir(parents=True, exist_ok=True)
     return str(path)
+
+
+# Whisper 模型名 → HuggingFace 仓库（与 faster-whisper 内置映射一致）
+WHISPER_MODEL_REPOS: Dict[str, str] = {
+    "large-v3": "Systran/faster-whisper-large-v3",
+    "large-v3-turbo": "Systran/faster-whisper-large-v3-turbo",
+    "large-v2": "Systran/faster-whisper-large-v2",
+    "medium": "Systran/faster-whisper-medium",
+    "medium.en": "Systran/faster-whisper-medium.en",
+    "small": "Systran/faster-whisper-small",
+    "base": "Systran/faster-whisper-base",
+    "tiny": "Systran/faster-whisper-tiny",
+    "distil-large-v3": "Systran/faster-distil-whisper-large-v3",
+}
+
+_SNAPSHOT_REQUIRED = ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json")
+_SNAPSHOT_VOCAB = ("vocabulary.json", "vocabulary.txt")
+
+
+def hf_repo_id(model: str) -> str:
+    """模型名 → HF 仓库 id；本身已是 owner/repo 形式则原样返回。"""
+    if model in WHISPER_MODEL_REPOS:
+        return WHISPER_MODEL_REPOS[model]
+    return model if "/" in model else f"Systran/faster-whisper-{model}"
+
+
+def hf_snapshot_dir(cache_dir: str | Path, model: str) -> Optional[Path]:
+    """模型在 HF 缓存目录里的完整快照路径；不存在或文件不全返回 None。
+
+    HF 缓存结构：`models--<owner>--<repo>/snapshots/<rev>/<模型文件>`，`refs/main` 记录当前修订。
+    只做本地文件检查，不访问网络。
+    """
+    cache = Path(cache_dir)
+    repo_dir = cache / ("models--" + hf_repo_id(model).replace("/", "--"))
+    snaps = repo_dir / "snapshots"
+    if not snaps.is_dir():
+        return None
+    cands: list[Path] = []
+    ref = repo_dir / "refs" / "main"
+    if ref.is_file():
+        rev = ref.read_text(encoding="utf-8").strip()
+        if rev:
+            cands.append(snaps / rev)
+    cands.extend(sorted((p for p in snaps.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True))
+    for snap in cands:
+        if not snap.is_dir():
+            continue
+        if not all((snap / n).is_file() and (snap / n).stat().st_size > 0 for n in _SNAPSHOT_REQUIRED):
+            continue
+        if any((snap / n).is_file() and (snap / n).stat().st_size > 0 for n in _SNAPSHOT_VOCAB):
+            return snap
+    return None
+
+
+def resolve_local_model(model: str, cfg: Dict[str, Any]) -> Optional[str]:
+    """`asr.model` 若指向本地平铺模型目录（直接含 model.bin 与 config.json），返回绝对路径。
+
+    相对路径依次按当前工作目录、config.yaml 所在目录（无配置时为项目根目录）、项目根目录查找。
+    """
+    p = Path(str(model)).expanduser()
+    cands: list[Path] = []
+    if p.is_absolute():
+        cands.append(p)
+    else:
+        cands.append(Path.cwd() / p)
+        cfg_path = cfg.get("_config_path")
+        base = Path(cfg_path).resolve().parent if cfg_path else PROJECT_ROOT
+        cands.append(base / p)
+        cands.append(PROJECT_ROOT / p)
+    for c in cands:
+        if c.is_dir() and (c / "model.bin").is_file() and (c / "config.json").is_file():
+            return str(c.resolve())
+    return None

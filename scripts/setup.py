@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -328,13 +329,73 @@ def check_ffmpeg(install: bool) -> None:
     print("        或用 --install-ffmpeg 让脚本尝试自动安装；装完重开终端")
 
 
+_MODEL_FILES_REQUIRED = ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json")
+
+
+def configured_model_cache() -> Path:
+    """模型缓存目录：读 config.yaml 的 asr.model_cache_dir（简单行解析，不依赖 PyYAML）；
+    未配置时依次用环境变量 LYRICS_SYNC_MODEL_DIR、项目内 .cache/models。相对路径以 config.yaml 所在目录为基准。
+    """
+    default = ROOT / ".cache" / "models"
+    cfg = ROOT / "config.yaml"
+    raw = ""
+    if cfg.is_file():
+        try:
+            for line in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+                code = line.split("#", 1)[0]
+                m = re.match(r"\s*model_cache_dir\s*:\s*(.+?)\s*$", code)
+                if m:
+                    raw = m.group(1).strip().strip("\"'")
+                    break
+        except OSError:
+            raw = ""
+    if not raw:
+        raw = os.environ.get("LYRICS_SYNC_MODEL_DIR", "").strip()
+    if not raw:
+        return default
+    p = Path(raw).expanduser()
+    if not p.is_absolute():
+        p = (cfg.parent if cfg.is_file() else ROOT) / p
+    return p.resolve()
+
+
+def local_model_snapshot(cache: Path, repo: str) -> Path | None:
+    """在 HF 缓存结构（models--<owner>--<repo>/snapshots/<rev>/）里查找完整模型；只查本地文件，不联网。"""
+    repo_dir = cache / ("models--" + repo.replace("/", "--"))
+    snaps = repo_dir / "snapshots"
+    if not snaps.is_dir():
+        return None
+    cands: list[Path] = []
+    ref = repo_dir / "refs" / "main"
+    if ref.is_file():
+        try:
+            rev = ref.read_text(encoding="utf-8").strip()
+        except OSError:
+            rev = ""
+        if rev:
+            cands.append(snaps / rev)
+    try:
+        cands.extend(sorted((p for p in snaps.iterdir() if p.is_dir()),
+                            key=lambda p: p.stat().st_mtime, reverse=True))
+    except OSError:
+        pass
+    for snap in cands:
+        if not snap.is_dir():
+            continue
+        if not all((snap / n).is_file() and (snap / n).stat().st_size > 0 for n in _MODEL_FILES_REQUIRED):
+            continue
+        if any((snap / n).is_file() and (snap / n).stat().st_size > 0
+               for n in ("vocabulary.json", "vocabulary.txt")):
+            return snap
+    return None
+
+
 def write_local_config() -> None:
     step("6/8 本机配置 config.yaml")
     cfg = ROOT / "config.yaml"
     if cfg.exists():
         ok(f"已存在，保持不变：{cfg}")
         return
-    cache = (ROOT / ".cache" / "models").as_posix()
     cfg.write_text(
         "# 由 scripts/setup.py 生成的本机配置（已在 .gitignore 中，不会提交）\n"
         "# 完整可调项见 config.example.yaml；命令行参数优先级更高。\n"
@@ -342,7 +403,7 @@ def write_local_config() -> None:
         "  device: auto            # auto = 有 CUDA 用 CUDA，否则 CPU\n"
         "  compute_type: auto      # auto = cuda→float16 / cpu→int8\n"
         "  language: auto          # auto = 交给 Whisper 检测；建议命令行显式传 --lang ja/en/zh\n"
-        f'  model_cache_dir: "{cache}"   # 模型缓存放项目内，避免撑爆系统盘\n'
+        '  model_cache_dir: ".cache/models"   # 相对本文件所在目录；模型缓存随项目走，避免撑爆系统盘\n'
         "lyrics:\n"
         "  language: auto          # auto = 按歌词文本判定单元语种\n",
         encoding="utf-8",
@@ -364,7 +425,11 @@ def ensure_dirs() -> None:
 def download_model(py: Path, env: dict, model: str, mirror: bool, retries: int = 4) -> None:
     step("8/8 预下载 Whisper 模型")
     repo = MODEL_REPOS.get(model, f"Systran/faster-whisper-{model}")
-    cache = ROOT / ".cache" / "models"
+    cache = configured_model_cache()
+    existing = local_model_snapshot(cache, repo)
+    if existing:
+        ok(f"检测到本地模型，跳过下载：{existing}")
+        return
     cache.mkdir(parents=True, exist_ok=True)
     if mirror:
         env = dict(env)
@@ -396,7 +461,7 @@ def run_tests(py: Path, env: dict) -> None:
         warn("单元测试未全部通过，请检查上方输出")
 
 
-def self_check(py: Path | None) -> int:
+def self_check(py: Path | None, model: str = "large-v3") -> int:
     """--check：只体检，不安装。"""
     step("环境体检（不安装任何东西）")
     info(f"项目根目录：{ROOT}")
@@ -437,6 +502,13 @@ def self_check(py: Path | None) -> int:
         ok("config.yaml：已存在")
     else:
         info("config.yaml：不存在（将使用内置默认值；运行 setup.py 可生成）")
+    cache = configured_model_cache()
+    repo = MODEL_REPOS.get(model, f"Systran/faster-whisper-{model}")
+    snap = local_model_snapshot(cache, repo)
+    if snap:
+        ok(f"Whisper 模型 {model}：已缓存（{snap}）")
+    else:
+        info(f"Whisper 模型 {model}：未缓存（首次运行会下载，或 --with-model 预下载）")
     run_tests(py, env)
     print_summary()
     return 1 if _failures else 0
@@ -494,7 +566,7 @@ def main() -> int:
     venv = (ROOT / args.venv).resolve()
 
     if args.check:
-        return self_check(venv_python(venv))
+        return self_check(venv_python(venv), args.model)
 
     print("lyrics-sync 环境初始化")
     print(f"项目根目录：{ROOT}")
@@ -528,7 +600,12 @@ def main() -> int:
         download_model(py, env, args.model, args.mirror)
     else:
         step("8/8 预下载 Whisper 模型")
-        info("已跳过（首次运行会自动下载约 3.1 GB；想现在就下可加 --with-model，国内网络建议加 --mirror）")
+        repo = MODEL_REPOS.get(args.model, f"Systran/faster-whisper-{args.model}")
+        existing = local_model_snapshot(configured_model_cache(), repo)
+        if existing:
+            ok(f"检测到本地模型，首次运行不会重复下载：{existing}")
+        else:
+            info("未检测到本地模型（首次运行会自动下载约 3.1 GB；想现在就下可加 --with-model，国内网络建议加 --mirror）")
 
     if not args.skip_tests:
         run_tests(py, env)

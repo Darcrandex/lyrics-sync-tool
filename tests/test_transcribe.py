@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 from lyrics_sync.config import DEFAULTS  # noqa: E402
 from lyrics_sync.transcribe import (  # noqa: E402
     NORM_VERSION,
+    _run_faster_whisper,
     _run_mlx_whisper,
     load_asr,
     load_audio_16k,
@@ -79,6 +80,71 @@ class TestMlxBackend(unittest.TestCase):
         self.assertEqual(captured["kwargs"]["language"], "en")
         self.assertEqual(raw[0]["text"], " hi")
         self.assertAlmostEqual(meta["audio_duration"], 0.1)
+
+
+class TestFasterWhisperLocalModel(unittest.TestCase):
+    """本地已有模型时应离线加载，避免联网校验/重复下载；平铺模型目录直接使用。"""
+
+    def _run(self, cfg):
+        captured = {}
+
+        class FakeWhisperModel:
+            def __init__(self, model_arg, **kwargs):
+                captured["model_arg"] = model_arg
+                captured["kwargs"] = kwargs
+
+            def transcribe(self, audio, **kwargs):
+                return iter([]), types.SimpleNamespace(language="ja", duration=0.5)
+
+        fake_mod = types.ModuleType("faster_whisper")
+        fake_mod.WhisperModel = FakeWhisperModel
+        arr = np.zeros(1600, dtype=np.float32)
+        with mock.patch.dict(sys.modules, {"faster_whisper": fake_mod}), mock.patch(
+            "lyrics_sync.transcribe.load_audio_16k", return_value=arr
+        ), mock.patch("lyrics_sync.transcribe.resolve_device", return_value=("cpu", "int8")):
+            raw, meta = _run_faster_whisper("whatever.mp3", cfg, "")
+        return captured, raw, meta
+
+    def test_cached_hf_model_uses_local_files_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = pathlib.Path(td)
+            repo_dir = cache / "models--Systran--faster-whisper-large-v3"
+            snap = repo_dir / "snapshots" / "rev1"
+            snap.mkdir(parents=True)
+            for name in ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"):
+                (snap / name).write_text("x", encoding="utf-8")
+            (repo_dir / "refs").mkdir()
+            (repo_dir / "refs" / "main").write_text("rev1", encoding="utf-8")
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["asr"]["model_cache_dir"] = str(cache)
+            cfg["asr"]["language"] = "ja"
+            captured, raw, meta = self._run(cfg)
+        self.assertEqual(captured["model_arg"], "large-v3")
+        self.assertTrue(captured["kwargs"]["local_files_only"])
+        self.assertEqual(captured["kwargs"]["download_root"], str(cache))
+        self.assertEqual(meta["language"], "ja")
+        self.assertEqual(raw, [])
+
+    def test_no_cache_keeps_online_download(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["asr"]["model_cache_dir"] = str(pathlib.Path(td))
+            cfg["asr"]["language"] = "ja"
+            captured, _, _ = self._run(cfg)
+        self.assertNotIn("local_files_only", captured["kwargs"])
+
+    def test_asr_model_flat_dir_used_directly(self):
+        with tempfile.TemporaryDirectory() as td:
+            model_dir = pathlib.Path(td) / "faster-whisper-large-v3"
+            model_dir.mkdir()
+            (model_dir / "model.bin").write_text("x", encoding="utf-8")
+            (model_dir / "config.json").write_text("{}", encoding="utf-8")
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["asr"]["model"] = str(model_dir)
+            cfg["asr"]["language"] = "ja"
+            captured, _, _ = self._run(cfg)
+        self.assertEqual(captured["model_arg"], str(model_dir.resolve()))
+        self.assertTrue(captured["kwargs"]["local_files_only"])
 
 
 class TestNormalizeAndLoadAsr(unittest.TestCase):

@@ -2,6 +2,7 @@ import importlib.util
 import pathlib
 import tempfile
 import unittest
+import os
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -66,6 +67,76 @@ class TestVenvStale(unittest.TestCase):
             with mock.patch.object(setup, "run", side_effect=AssertionError("不应重建")):
                 got = setup.ensure_venv(venv, force=False)
             self.assertEqual(got, py)
+
+
+def make_model_snapshot(cache: pathlib.Path, repo: str, rev: str = "rev1", complete: bool = True) -> pathlib.Path:
+    repo_dir = cache / ("models--" + repo.replace("/", "--"))
+    snap = repo_dir / "snapshots" / rev
+    snap.mkdir(parents=True)
+    files = ["config.json", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"]
+    if complete:
+        files.append("model.bin")
+    for name in files:
+        (snap / name).write_text("x", encoding="utf-8")
+    (repo_dir / "refs").mkdir()
+    (repo_dir / "refs" / "main").write_text(rev, encoding="utf-8")
+    return snap
+
+
+class TestModelCache(unittest.TestCase):
+    def test_local_model_snapshot_detects_complete_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            cache = pathlib.Path(td)
+            snap = make_model_snapshot(cache, "Systran/faster-whisper-large-v3")
+            self.assertEqual(
+                setup.local_model_snapshot(cache, "Systran/faster-whisper-large-v3"), snap
+            )
+            self.assertIsNone(setup.local_model_snapshot(cache, "Systran/faster-whisper-medium"))
+
+    def test_local_model_snapshot_rejects_incomplete_cache(self):
+        """缺 model.bin（下载中断）时不算已缓存，避免误判为可用。"""
+        with tempfile.TemporaryDirectory() as td:
+            cache = pathlib.Path(td)
+            make_model_snapshot(cache, "Systran/faster-whisper-large-v3", complete=False)
+            self.assertIsNone(setup.local_model_snapshot(cache, "Systran/faster-whisper-large-v3"))
+
+    def test_download_model_skips_when_cache_complete(self):
+        """模型已就位时 --with-model 直接跳过，不调用下载（不碰网络）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            make_model_snapshot(root / ".cache" / "models", "Systran/faster-whisper-large-v3")
+            with mock.patch.object(setup, "ROOT", root), mock.patch.object(
+                setup, "run", side_effect=AssertionError("不应触发下载")
+            ):
+                setup.download_model(root / "py", {}, "large-v3", mirror=False)
+
+    def test_configured_model_cache_reads_relative_config(self):
+        """setup.py 解析 config.yaml 里的相对 model_cache_dir（以配置文件目录为基准）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "config.yaml").write_text(
+                "asr:\n  model_cache_dir: \".cache/models\"  # 注释\n", encoding="utf-8"
+            )
+            with mock.patch.object(setup, "ROOT", root), mock.patch.dict(
+                os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False
+            ):
+                got = setup.configured_model_cache()
+            self.assertEqual(
+                os.path.normcase(str(got)),
+                os.path.normcase(str((root / ".cache" / "models").resolve())),
+            )
+
+    def test_configured_model_cache_falls_back_to_default(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            with mock.patch.object(setup, "ROOT", root), mock.patch.dict(
+                os.environ, {"LYRICS_SYNC_MODEL_DIR": ""}, clear=False
+            ):
+                got = setup.configured_model_cache()
+            self.assertEqual(
+                os.path.normcase(str(got)),
+                os.path.normcase(str((root / ".cache" / "models").resolve())),
+            )
 
 
 if __name__ == "__main__":

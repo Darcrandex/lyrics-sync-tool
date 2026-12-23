@@ -15,9 +15,11 @@ sys.path.insert(0, str(ROOT / "src"))
 from lyrics_sync.config import (  # noqa: E402
     DEFAULTS,
     deep_merge,
+    hf_snapshot_dir,
     load_config,
     model_cache_dir,
     resolve_device,
+    resolve_local_model,
 )
 
 
@@ -194,6 +196,43 @@ class TestConfig(unittest.TestCase):
         )
         self.assertEqual(cfg["asr"]["device"], "auto")
         self.assertEqual(cfg["asr"]["compute_type"], "auto")
+
+    def test_hf_snapshot_dir_detects_complete_model(self):
+        """HF 缓存结构完整时识别为已缓存；缺 model.bin 视为不完整。"""
+        with tempfile.TemporaryDirectory() as td:
+            cache = pathlib.Path(td)
+            repo_dir = cache / "models--Systran--faster-whisper-large-v3"
+            snap = repo_dir / "snapshots" / "rev1"
+            snap.mkdir(parents=True)
+            for name in ("config.json", "model.bin", "tokenizer.json", "preprocessor_config.json", "vocabulary.json"):
+                (snap / name).write_text("x", encoding="utf-8")
+            (repo_dir / "refs").mkdir()
+            (repo_dir / "refs" / "main").write_text("rev1", encoding="utf-8")
+            self.assertEqual(hf_snapshot_dir(cache, "large-v3"), snap)
+            (snap / "model.bin").unlink()
+            self.assertIsNone(hf_snapshot_dir(cache, "large-v3"))
+            self.assertIsNone(hf_snapshot_dir(cache, "medium"))
+
+    def test_resolve_local_model_dir_relative_to_config(self):
+        """asr.model 指向平铺模型目录时解析为绝对路径（相对 config.yaml 所在目录）。"""
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            model_dir = root / "faster-whisper-large-v3"
+            model_dir.mkdir()
+            (model_dir / "model.bin").write_text("x", encoding="utf-8")
+            (model_dir / "config.json").write_text("{}", encoding="utf-8")
+            cfg = copy.deepcopy(DEFAULTS)
+            cfg["_config_path"] = str(root / "config.yaml")
+            other = root / "other"
+            other.mkdir()
+            old = os.getcwd()
+            os.chdir(str(other))
+            try:
+                got = resolve_local_model("faster-whisper-large-v3", cfg)
+            finally:
+                os.chdir(old)
+            self.assertEqual(os.path.normcase(got), os.path.normcase(str(model_dir.resolve())))
+            self.assertIsNone(resolve_local_model("large-v3", cfg))
 
     def test_resolve_device_auto(self):
         cfg = copy.deepcopy(DEFAULTS)
